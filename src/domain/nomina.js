@@ -20,9 +20,10 @@ const sumar = (lineas, campo) => lineas.reduce((total, l) => total + l[campo], 0
  * Un día con horas cuyo registro no está confirmado queda «pendiente» y bloquea el pago.
  * Importes en céntimos enteros; el total es la suma de líneas ya redondeadas (cuadra al céntimo).
  */
-export function calcularPeriodo({ empleadas, turnos, registros, ajustes, inicio, fin }) {
+export function calcularPeriodo({ empleadas, turnos, registros, ajustes, inicio, fin, omitirFechas }) {
   const fechas = rangoFechas(inicio, fin);
   const enRango = new Set(fechas);
+  const saltar = omitirFechas instanceof Set ? omitirFechas : new Set(omitirFechas ?? []);
   const festivos = new Set(ajustes.festivos);
   const registroDe = indexar(registros, enRango);
   const turnoDe = indexar(turnos, enRango);
@@ -35,6 +36,7 @@ export function calcularPeriodo({ empleadas, turnos, registros, ajustes, inicio,
       let base = 0;
       let recargo = 0;
       for (const fecha of fechas) {
+        if (saltar.has(fecha)) continue;
         const registro = registroDe.get(clave(e.id, fecha));
         const m = minutosDe(registro?.tramos ?? turnoDe.get(clave(e.id, fecha))?.tramos);
         if (!m) continue;

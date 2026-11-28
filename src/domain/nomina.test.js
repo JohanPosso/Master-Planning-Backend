@@ -59,6 +59,22 @@ describe('calcularPeriodo', () => {
     assert.deepEqual(r.lineas.map((l) => l.empleadaId), ['ida']);
   });
 
+  it('omite los días ya liquidados', () => {
+    const r = calcularPeriodo({
+      ...base,
+      empleadas: [emp('a')],
+      turnos: [
+        { empleadaId: 'a', fecha: '2026-10-12', tramos: T(540, 600) },
+        { empleadaId: 'a', fecha: '2026-10-13', tramos: T(540, 660) },
+      ],
+      registros: [],
+      omitirFechas: ['2026-10-12'],
+    });
+    assert.equal(r.lineas[0].minutos, 120);
+    assert.deepEqual(r.pendientes, ['2026-10-13']);
+    assert.equal(r.totalCent, 2000);
+  });
+
   it('el total cuadra con la suma de líneas redondeadas', () => {
     const r = calcularPeriodo({
       ...base,

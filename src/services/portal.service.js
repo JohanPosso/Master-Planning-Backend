@@ -1,6 +1,8 @@
 import { Op } from 'sequelize';
-import { lunesDeIso } from '../domain/fechas.js';
-import { Empleada, PeriodoPago, Registro, Semana, Turno } from '../models/index.js';
+import { env } from '../config/env.js';
+import { hoyEn, lunesDeIso, rangoFechas } from '../domain/fechas.js';
+import { calcularPeriodo } from '../domain/nomina.js';
+import { Adelanto, Empleada, PeriodoPago, Registro, Semana, Turno } from '../models/index.js';
 import { toEmpleada, toPago, toRegistro, toSemana, toTurno } from '../serializers.js';
 import { forbidden, notFound, unauthorized } from '../utils/errors.js';
 import { hashPassword, normalizarUsuario, usuarioDisponible, verificarPassword } from './auth.service.js';
@@ -86,10 +88,81 @@ export async function actualizarPerfilPortal(empleadaId, datos) {
   return toEmpleadaHorario(e, { propia: true });
 }
 
-/** Estimación de nómina del periodo + histórico propio. */
+/** Días cubiertos por liquidaciones de esta empleada (el rango del pago, no solo los días con horas). */
+function fechasLiquidadas(pagos) {
+  const out = new Set();
+  for (const p of pagos) {
+    const inicio = String(p.inicio);
+    const fin = String(p.fin);
+    if (inicio > fin) continue;
+    for (const fecha of rangoFechas(inicio, fin)) out.add(fecha);
+  }
+  return out;
+}
+
+/**
+ * Todo lo no liquidado hasta hoy (no solo la semana en pantalla).
+ * Los turnos futuros no cuentan: aún no se deben.
+ */
+async function adeudadoEmpleada(empleadaId) {
+  const hoy = hoyEn(env.timezone);
+  const [emp, turnos, registros, pagos, ajustes, adelantos] = await Promise.all([
+    Empleada.findByPk(empleadaId),
+    Turno.findAll({ where: { empleadaId, fecha: { [Op.lte]: hoy } }, attributes: ['empleadaId', 'fecha', 'tramos'] }),
+    Registro.findAll({ where: { empleadaId, fecha: { [Op.lte]: hoy } }, attributes: ['empleadaId', 'fecha', 'tramos', 'estado'] }),
+    PeriodoPago.findAll({
+      attributes: ['inicio', 'fin'],
+      include: [{ association: 'lineas', where: { empleadaId }, attributes: [], required: true }],
+    }),
+    obtenerAjustes(),
+    Adelanto.findAll({ where: { empleadaId, saldoCent: { [Op.gt]: 0 } }, attributes: ['saldoCent'] }),
+  ]);
+
+  const plano = (filas) => filas.map((f) => f.get({ plain: true }));
+  const fechas = [...turnos, ...registros].map((f) => String(f.fecha)).filter(Boolean).sort();
+  const vacio = {
+    minutos: 0,
+    recargosCent: 0,
+    importeCent: 0,
+    adelantoCent: 0,
+    netoCent: 0,
+    hasta: hoy,
+    excluida: Boolean(emp?.excluirNomina),
+    pendientes: [],
+  };
+  if (!fechas.length || emp?.excluirNomina) return vacio;
+
+  const nomina = calcularPeriodo({
+    empleadas: [emp.get({ plain: true })],
+    turnos: plano(turnos),
+    registros: plano(registros),
+    ajustes,
+    inicio: fechas[0],
+    fin: hoy,
+    omitirFechas: fechasLiquidadas(pagos),
+  });
+  const linea = nomina.lineas.find((l) => l.empleadaId === empleadaId);
+  const importeCent = linea?.importeCent ?? 0;
+  const adelantoCent = adelantos.reduce((a, x) => a + x.saldoCent, 0);
+  return {
+    minutos: linea?.minutos ?? 0,
+    recargosCent: linea?.recargosCent ?? 0,
+    importeCent,
+    adelantoCent,
+    netoCent: Math.max(0, importeCent - adelantoCent),
+    hasta: hoy,
+    excluida: Boolean(linea?.excluida),
+    pendientes: nomina.pendientes,
+  };
+}
+
+/** Estimación de la semana pedida + total pendiente hasta hoy. */
 export async function obtenerNominaPortal(empleadaId, { inicio, fin }) {
   await empleadaDelPortal(empleadaId);
-  const nomina = await calcularNomina({ inicio, fin });
+  const [nomina, adeudado] = await Promise.all([
+    calcularNomina({ inicio, fin }),
+    adeudadoEmpleada(empleadaId),
+  ]);
   const linea = nomina.lineas.find((l) => l.empleadaId === empleadaId) ?? {
     empleadaId,
     minutos: 0,
@@ -130,5 +203,6 @@ export async function obtenerNominaPortal(empleadaId, { inicio, fin }) {
       pendientes: nomina.pendientes,
     },
     historico,
+    adeudado,
   };
 }

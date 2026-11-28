@@ -100,6 +100,33 @@ describe('auth y portal', () => {
       .set('Authorization', `Bearer ${sesion.token}`);
     assert.equal(semana.status, 200);
     assert.equal(semana.body.estimacion.minutos, 120);
+    assert.equal(nomina.body.adeudado.minutos, 120);
+    assert.equal(nomina.body.adeudado.importeCent, 2000);
+    assert.equal(nomina.body.adeudado.netoCent, 2000);
+
+    await crearTurno({ empleadaId: id, fecha: '2026-10-14', tramos: tramo(540, 660) });
+    await crearTurno({ empleadaId: id, fecha: '2099-01-04', tramos: tramo(540, 900) });
+    const dosDias = await apiRaw()
+      .get('/api/portal/nomina?inicio=2026-10-13&fin=2026-10-13')
+      .set('Authorization', `Bearer ${sesion.token}`);
+    assert.equal(dosDias.body.estimacion.minutos, 120, 'la semana pedida no cambia el total');
+    assert.equal(dosDias.body.adeudado.minutos, 240, 'suma los días no pagados y deja fuera el futuro');
+    assert.equal(dosDias.body.adeudado.importeCent, 4000);
+
+    await api().put(`/api/registros/${id}/2026-10-13`).send({ tramos: tramo(540, 660), estado: 'confirmado' }).expect(201);
+    await api().post('/api/pagos').send({
+      inicio: '2026-10-13', fin: '2026-10-13', etiqueta: 'Día pagado', empleadaIds: [id],
+    }).expect(201);
+    await api().post('/api/adelantos').send({ empleadaId: id, montoCent: 500 }).expect(201);
+
+    const trasPago = await apiRaw()
+      .get('/api/portal/nomina?inicio=2026-10-12&fin=2026-10-18')
+      .set('Authorization', `Bearer ${sesion.token}`);
+    assert.equal(trasPago.body.estimacion.minutos, 240, 'la estimación del rango sigue incluyendo lo ya pagado');
+    assert.equal(trasPago.body.adeudado.minutos, 120);
+    assert.equal(trasPago.body.adeudado.importeCent, 2000);
+    assert.equal(trasPago.body.adeudado.adelantoCent, 500);
+    assert.equal(trasPago.body.adeudado.netoCent, 1500);
   });
 
   test('sync no borra el PIN', async () => {
